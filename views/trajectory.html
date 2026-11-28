@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="zh-CN">
+<html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="pi-plugin-chrome" content="v2" />
-    <title>Trajectory 会话轨迹</title>
+    <title>Trajectory</title>
+    <script src="./messages.js" defer></script>
     <script src="./trajectory.js" defer></script>
     <style>
       :root {
@@ -250,7 +251,7 @@
   <body>
     <div id="app">
       <header>
-        <h1 id="title">Trajectory 会话轨迹</h1>
+        <h1 id="title"></h1>
         <span class="facts" id="facts"></span>
         <div id="session-identity" class="session-identity"></div>
         <span class="spacer"></span>
@@ -258,19 +259,19 @@
 
       <main id="main">
         <div class="toolbar">
-          <input type="search" id="filter" placeholder="过滤记录…" aria-label="过滤记录" />
+          <input type="search" id="filter" />
           <span class="count" id="count"></span>
         </div>
         <div id="pager" class="pager" hidden></div>
         <div id="timeline"></div>
         <div id="group-detail" class="group-detail" hidden></div>
         <div id="rows"><div id="rows-spacer"></div></div>
-        <div class="empty" id="main-status">在左侧选择一个会话。</div>
+        <div class="empty" id="main-status"></div>
         <div id="notes"></div>
       </main>
 
-      <aside id="inspector" aria-label="检查器">
-        <div class="empty">选择一条记录查看详情。</div>
+      <aside id="inspector">
+        <div class="empty"></div>
       </aside>
     </div>
 

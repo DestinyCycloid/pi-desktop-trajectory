@@ -1,6 +1,40 @@
 
 "use strict";
 
+
+// ------------------------------------------------------------------ i18n core
+// zh-CN / en only — no third locale, no language packs. The panel draws itself,
+// so it must translate itself; the tables live in views/messages.js.
+const MESSAGES =
+  typeof globalThis.TrajectoryMessages === "object" && globalThis.TrajectoryMessages !== null
+    ? globalThis.TrajectoryMessages
+    : { "zh-CN": {}, en: {} };
+let LOCALE = /^zh/i.test(String(navigator.language || "")) ? "zh-CN" : "en";
+document.documentElement.lang = LOCALE;
+
+/** Anything starting with `zh` is zh-CN; everything else is en. */
+function pickLocale(appearance) {
+  const raw = String(appearance?.locale ?? navigator.language ?? "").toLowerCase();
+  return raw.startsWith("zh") ? "zh-CN" : "en";
+}
+
+function t(key, vars) {
+  const table = MESSAGES[LOCALE] ?? MESSAGES["zh-CN"] ?? {};
+  const fallback = MESSAGES["zh-CN"] ?? {};
+  let text = table[key];
+  if (text === undefined) text = fallback[key];
+  if (text === undefined) return key;
+  if (vars === undefined) return text;
+  return text.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match));
+}
+
+/** Plural-aware variant: en defines `<key>_one` / `<key>_other`, zh-CN does not. */
+function tn(key, n, vars) {
+  const table = MESSAGES[LOCALE] ?? {};
+  const suffix = n === 1 ? "_one" : "_other";
+  const picked = table[key + suffix] === undefined ? key : key + suffix;
+  return t(picked, { ...(vars ?? {}), n: fmtNumber(n) });
+}
 // --- diagnostics: any silent failure must become visible in the panel ------
 (function () {
   const show = (label, detail) => {
@@ -11,41 +45,34 @@
     host.textContent = label + ": " + detail;
   };
   window.addEventListener("error", (event) =>
-    show("脚本错误", (event.message || "unknown") + " @" + (event.filename || "?") + ":" + (event.lineno || 0)),
+    show(t("diag.scriptError"), (event.message || "unknown") + " @" + (event.filename || "?") + ":" + (event.lineno || 0)),
   );
   window.addEventListener("unhandledrejection", (event) =>
-    show("未处理的 Promise 拒绝", String((event.reason && event.reason.message) || event.reason)),
+    show(t("diag.rejection"), String((event.reason && event.reason.message) || event.reason)),
   );
   const host = document.getElementById("main-status");
   if (host) {
     host.hidden = false;
     host.className = "empty";
-    host.textContent = "正在请求会话列表…";
+    host.textContent = t("diag.loading");
   }
-  if (!window.pluginBridge) show("桥不可用", "window.pluginBridge 不存在");
-  else if (typeof window.pluginBridge.invoke !== "function") show("桥不可用", "pluginBridge.invoke 不是函数");
+  if (!window.pluginBridge) show(t("diag.noBridge"), t("diag.noBridgeDetail"));
+  else if (typeof window.pluginBridge.invoke !== "function") show(t("diag.noBridge"), t("diag.noInvokeDetail"));
 })();
 
       const DEFAULT_PAGE_SIZE = 250;
       const ROW_HEIGHT = 30;
       const OVERSCAN = 8;
-      const KIND_LABEL = {
-        user: "user",
-        assistant: "model",
-        tool: "tool",
-        system: "system",
-        compacted: "compact",
-      };
 
       const bridge = window.pluginBridge;
       const INVOKE_TIMEOUT_MS = 8000;
       const invoke = (channel, payload) => {
         if (!window.pluginBridge || typeof window.pluginBridge.invoke !== "function") {
-          return Promise.reject(new Error("pluginBridge.invoke 不可用"));
+          return Promise.reject(new Error(t("diag.invokeUnavailable")));
         }
         const call = Promise.resolve().then(() => window.pluginBridge.invoke(channel, payload));
         const timeout = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("通道 " + channel + " 超时 " + INVOKE_TIMEOUT_MS + "ms（插件进程未响应 onPanelInvoke？）")), INVOKE_TIMEOUT_MS),
+          setTimeout(() => reject(new Error(t("diag.channelTimeout", { channel, ms: INVOKE_TIMEOUT_MS }))), INVOKE_TIMEOUT_MS),
         );
         return Promise.race([call, timeout]);
       };
@@ -75,6 +102,8 @@
         expandedGroup: null,
         selectedRecordId: null,
         renderedRange: [-1, -1],
+        notes: [],
+        status: null,
         stamp: null,
       };
 
@@ -87,6 +116,11 @@
             : window.matchMedia("(prefers-color-scheme: light)").matches
               ? "light"
               : "dark";
+        const next = pickLocale(appearance);
+        document.documentElement.lang = next;
+        if (next === LOCALE) return;
+        LOCALE = next;
+        renderAll();
       };
       bridge?.on?.("appearance:changed", applyAppearance);
       bridge?.invoke?.("app.getAppearance").then(applyAppearance).catch(() => applyAppearance(null));
@@ -132,13 +166,13 @@
         if (!value) return "";
         const date = new Date(value);
         if (Number.isNaN(date.getTime())) return "";
-        return date.toLocaleTimeString([], { hour12: false });
+        return date.toLocaleTimeString(localeTag(), { hour12: false });
       }
       function fmtDateTime(value) {
         if (!value) return "";
         const date = new Date(value);
         if (Number.isNaN(date.getTime())) return "";
-        return date.toLocaleString([], { hour12: false });
+        return date.toLocaleString(localeTag(), { hour12: false });
       }
       function fmtDuration(ms) {
         if (!Number.isFinite(ms) || ms <= 0) return "—";
@@ -149,7 +183,7 @@
         return `${minutes}m${String(seconds).padStart(2, "0")}s`;
       }
       function fmtNumber(value) {
-        return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "—";
+        return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(localeTag()) : "—";
       }
       function node(tag, props = {}, children = []) {
         const element = document.createElement(tag);
@@ -165,6 +199,67 @@
         return element;
       }
 
+      // The panel draws itself, so it localizes itself: the host only localizes
+      // manifest strings (name / description / safetyNotes, view titles) and the
+      // settings UI it renders. Every string below comes from views/messages.js.
+      function localeTag() {
+        return LOCALE === "zh-CN" ? "zh-CN" : "en-US";
+      }
+      function kindLabel(kind) {
+        const key = "kind." + kind;
+        const label = t(key);
+        return label === key ? kind : label;
+      }
+      function setStatus(key, vars, kind) {
+        state.status = { key, vars, kind: kind === undefined ? "empty" : kind };
+        renderStatus();
+      }
+      function clearStatus() {
+        state.status = null;
+        mainStatus.hidden = true;
+        mainStatus.replaceChildren();
+      }
+      function renderStatus() {
+        if (state.status === null) return;
+        mainStatus.hidden = false;
+        mainStatus.className = state.status.kind;
+        mainStatus.textContent = t(state.status.key, state.status.vars);
+      }
+      /** Static chrome: the parts that never depend on the open session. */
+      function applyStaticTexts() {
+        document.title = t("app.title");
+        filterInput.placeholder = t("filter.placeholder");
+        filterInput.setAttribute("aria-label", t("filter.label"));
+        inspector.setAttribute("aria-label", t("inspector.label"));
+        if (state.snapshot === null) el("title").textContent = t("app.heading");
+      }
+      /** Notes arrive as { code, params } so this view owns the wording. */
+      function renderNotes() {
+        const list = Array.isArray(state.notes) ? state.notes : [];
+        el("notes").replaceChildren(
+          ...list.map((note) => {
+            if (typeof note === "string") return node("div", { class: "note", text: note });
+            const params = { ...(note.params ?? {}) };
+            for (const key of ["max", "kept", "turns", "n"]) {
+              if (typeof params[key] === "number") params[key] = fmtNumber(params[key]);
+            }
+            return node("div", { class: "note", text: t("note." + note.code, params) });
+          }),
+        );
+      }
+      /** Re-render every translated string after a locale change. */
+      function renderAll() {
+        applyStaticTexts();
+        renderStatus();
+        // The inspector draws its own empty state when nothing is projected yet,
+        // so it has to be re-rendered even before the first snapshot arrives.
+        renderInspector();
+        if (state.snapshot === null) return;
+        applySnapshotMeta(state.snapshot);
+        renderIdentity();
+        recompute();
+      }
+
       // --------------------------------------------------------- current session
       // There is deliberately no session picker: this view projects exactly one
       // conversation — the one the user is looking at.
@@ -173,8 +268,8 @@
         const snapshot = state.snapshot;
         if (snapshot === null) return;
         const where = snapshot.header.projectPath;
-        el("title").textContent = snapshot.header.title || snapshot.header.sessionId || "(未命名会话)";
-        sessionIdentity.textContent = `${fmtNumber(snapshot.header.messageCount)} 条 · ${
+        el("title").textContent = snapshot.header.title || snapshot.header.sessionId || t("status.unnamed");
+        sessionIdentity.textContent = `${tn("identity.messages", snapshot.header.messageCount)} · ${
           snapshot.header.originKind || "—"
         }${typeof where === "string" && where !== "" ? ` · ${where}` : ""}`;
       }
@@ -196,13 +291,11 @@
         }
         if (!quiet) {
           el("session-identity").replaceChildren();
-          mainStatus.hidden = false;
-          mainStatus.className = "empty";
-          mainStatus.textContent = "正在投影会话…";
+          setStatus("status.projecting");
           rowsSpacer.replaceChildren();
           timelineHost.replaceChildren();
           el("count").textContent = "";
-          el("title").textContent = "载入中…";
+          el("title").textContent = t("status.loading");
           el("facts").textContent = "";
           el("notes").replaceChildren();
           renderInspector();
@@ -217,8 +310,7 @@
         } catch (error) {
           if (quiet) return;
           state.snapshot = null;
-          mainStatus.className = "empty status-error";
-          mainStatus.textContent = `投影失败：${error?.message ?? error}`;
+          setStatus("status.projectFailed", { message: String(error?.message ?? error) }, "empty status-error");
         }
       }
 
@@ -300,40 +392,30 @@
         // Title + identity are rendered once by renderIdentity(); this function
         // only renders the aggregate facts, so the title cannot appear twice.
         const facts = [
-          `${fmtNumber(snapshot.totals.records)} 条记录`,
-          `${fmtNumber(snapshot.totals.tools)} 次工具调用`,
-          `${fmtNumber(snapshot.totals.turns)} 个轮次`,
+          tn("facts.records", snapshot.totals.records),
+          tn("facts.tools", snapshot.totals.tools),
+          tn("facts.turns", snapshot.totals.turns),
         ];
         if (snapshot.totals.turns > 0) {
-          facts.push(`输入 ${fmtNumber(snapshot.totals.usage.input)} tok`);
-          facts.push(`输出 ${fmtNumber(snapshot.totals.usage.output)} tok`);
+          facts.push(t("facts.input", { n: fmtNumber(snapshot.totals.usage.input) }));
+          facts.push(t("facts.output", { n: fmtNumber(snapshot.totals.usage.output) }));
         }
         if (snapshot.totals.toolDurationMs > 0) {
-          facts.push(`工具耗时 ${fmtDuration(snapshot.totals.toolDurationMs)}`);
+          facts.push(t("facts.toolDuration", { value: fmtDuration(snapshot.totals.toolDurationMs) }));
         }
         if (snapshot.totals.prompts > 0) {
-          facts.push(`${fmtNumber(snapshot.totals.prompts)} 份 prompt 快照`);
+          facts.push(tn("facts.prompts", snapshot.totals.prompts));
         }
         if (snapshot.totals.compactions > 0) {
-          facts.push(`${fmtNumber(snapshot.totals.compactions)} 次压缩`);
+          facts.push(tn("facts.compactions", snapshot.totals.compactions));
         }
         el("facts").textContent = facts.join(" · ");
-        mainStatus.hidden = snapshot.records.length > 0;
-        if (snapshot.records.length === 0) {
-          mainStatus.className = "empty";
-          mainStatus.textContent = "这个会话没有消息。";
-        }
-        const notesHost = el("notes");
-        const notes = [];
-        if (Array.isArray(snapshot.notes)) notes.push(...snapshot.notes);
-        if (snapshot.truncated === true) {
-          notes.push(
-            `只读到会话的前 ${fmtNumber(snapshot.totals.records)} 条消息（paging 上限）；调高设置里的 pageSize 可以读更多。`,
-          );
-        }
-        notesHost.replaceChildren(
-          ...notes.map((text) => node("div", { class: "note", text })),
-        );
+        if (snapshot.records.length === 0) setStatus("status.noMessages");
+        else clearStatus();
+        // Notes arrive from the plugin process as { code, params } so the view
+        // owns the wording: the same projection reads in either language.
+        state.notes = Array.isArray(snapshot.notes) ? [...snapshot.notes] : [];
+        renderNotes();
       }
 
       // ------------------------------------------------------------- filtering
@@ -363,7 +445,9 @@
 
         el("count").textContent =
           `${fmtNumber(state.filtered.length)} / ${fmtNumber(state.matched.length)}` +
-          (snapshot.records.length !== state.matched.length ? ` (共 ${fmtNumber(snapshot.records.length)})` : "");
+          (snapshot.records.length !== state.matched.length
+            ? t("count.total", { n: fmtNumber(snapshot.records.length) })
+            : "");
         renderPager();
         renderTimeline();
         renderRows(true);
@@ -392,16 +476,19 @@
           });
         const label = node("span", {
           class: "pager-label",
-          text: `第 ${fmtNumber(state.page + 1)} / ${fmtNumber(state.pageCount)} 页 · 记录 ${fmtNumber(
-            state.pageRange[0] + 1,
-          )}–${fmtNumber(state.pageRange[1])}`,
+          text: t("pager.label", {
+            page: fmtNumber(state.page + 1),
+            pages: fmtNumber(state.pageCount),
+            from: fmtNumber(state.pageRange[0] + 1),
+            to: fmtNumber(state.pageRange[1]),
+          }),
         });
         host.replaceChildren(
-          button("首页", state.page > 0, -state.page, "跳到第一页"),
-          button("上一页", state.page > 0, -1, "上一页"),
+          button(t("pager.first"), state.page > 0, -state.page, t("pager.firstTitle")),
+          button(t("pager.prev"), state.page > 0, -1, t("pager.prevTitle")),
           label,
-          button("下一页", state.page < state.pageCount - 1, 1, "下一页"),
-          button("末页", state.page < state.pageCount - 1, state.pageCount - 1 - state.page, "跳到最后一页"),
+          button(t("pager.next"), state.page < state.pageCount - 1, 1, t("pager.nextTitle")),
+          button(t("pager.last"), state.page < state.pageCount - 1, state.pageCount - 1 - state.page, t("pager.lastTitle")),
         );
       }
 
@@ -460,10 +547,9 @@
         const block = node("button", {
           type: "button",
           class: "lane-block lane-block-span lane-block-group",
-          title:
-            group.count > 1
-              ? `${label} · 累计 ${fmtDuration(group.totalMs)} · ${fmtTime(group.start)} → ${fmtTime(group.end)}（点击展开明细）`
-              : `${label} · ${fmtDuration(group.totalMs)} · ${fmtTime(group.start)} → ${fmtTime(group.end)}`,
+          title: (group.count > 1
+            ? t("group.tooltip", { label, total: fmtDuration(group.totalMs), start: fmtTime(group.start), end: fmtTime(group.end) })
+            : t("group.tooltipSingle", { label, total: fmtDuration(group.totalMs), start: fmtTime(group.start), end: fmtTime(group.end) })),
           style: `left:${left.toFixed(3)}%;width:${width.toFixed(3)}%`,
           onclick: (event) => {
             event.stopPropagation();
@@ -498,11 +584,11 @@
           node("span", { class: "group-detail-title", text: `${group.name} ×${group.count}` }),
           node("span", {
             class: "group-detail-meta",
-            text: `累计 ${fmtDuration(group.totalMs)} · ${fmtTime(group.start)} → ${fmtTime(group.end)}`,
+            text: t("group.meta", { total: fmtDuration(group.totalMs), start: fmtTime(group.start), end: fmtTime(group.end) }),
           }),
           node("button", {
             type: "button",
-            text: "收起",
+            text: t("group.collapse"),
             onclick: () => {
               state.expandedGroup = null;
               renderTimeline();
@@ -551,8 +637,8 @@
         const span = end - start || 1;
 
         const lanes = [
-          { id: "user", label: "输入", match: (record) => record.kind === "user" },
-          { id: "assistant", label: "模型", match: (record) => record.kind === "assistant" },
+          { id: "user", label: t("lane.user"), match: (record) => record.kind === "user" },
+          { id: "assistant", label: t("lane.assistant"), match: (record) => record.kind === "assistant" },
         ];
 
         for (const lane of lanes) {
@@ -566,7 +652,7 @@
             const block = node("button", {
               type: "button",
               class: "lane-block",
-              title: `${KIND_LABEL[record.kind] ?? record.kind} · ${fmtTime(record.timestamp)} · ${record.summary}`,
+              title: `${kindLabel(record.kind)} · ${fmtTime(record.timestamp)} · ${record.summary}`,
               style: `left:${offset.toFixed(3)}%;width:${Math.max(0.35, 100 / Math.max(20, span / 1000)).toFixed(3)}%`,
               onclick: (event) => {
                 event.stopPropagation();
@@ -595,7 +681,7 @@
         const laneCount = groups.reduce((max, g) => Math.max(max, (g.maxLane ?? 0) + 1), 0);
         if (laneCount > 0) {
           const toolEl = node("div", { class: "lane lane-tool lane-tool-parallel" }, [
-            node("span", { class: "lane-label", text: "工具" }),
+            node("span", { class: "lane-label", text: t("lane.tool") }),
           ]);
           const rows = new Map();
           for (const group of groups) {
@@ -612,12 +698,12 @@
         renderGroupDetail();
 
         const peak = snapshot.totals?.peakToolConcurrency ?? 0;
-        const concurrencyNote = peak > 1 ? ` · 峰值 ${peak} 个并发` : "";
+        const concurrencyNote = peak > 1 ? t("timeline.concurrency", { peak: fmtNumber(peak) }) : "";
 
         timelineHost.append(
           node("div", {
             id: "timeline-note",
-            text: `时间跨度 ${fmtDuration(span)}${concurrencyNote}；工具轨道按真实起止绘制，点方块跳到对应记录。`,
+            text: t("timeline.note", { span: fmtDuration(span), concurrency: concurrencyNote }),
           }),
         );
       }
@@ -649,7 +735,7 @@
           }, [
             node("span", { class: "cell idx", text: String(record.index) }),
             node("span", { class: "cell time", text: fmtTime(record.timestamp) }),
-            node("span", { class: `cell kind kind-${record.kind}`, text: KIND_LABEL[record.kind] ?? record.kind }),
+            node("span", { class: `cell kind kind-${record.kind}`, text: kindLabel(record.kind) }),
             node("span", { class: "cell", text: record.summary }),
           ]);
           if (record.recordId === state.selectedRecordId) row.setAttribute("aria-current", "true");
@@ -681,92 +767,92 @@
             ? undefined
             : snapshot.records.find((candidate) => candidate.recordId === state.selectedRecordId);
         if (record === undefined) {
-          inspector.replaceChildren(node("div", { class: "empty", text: "选择一条记录查看详情。" }));
+          inspector.replaceChildren(node("div", { class: "empty", text: t("inspector.empty") }));
           return;
         }
         const turn = snapshot.turns.find((candidate) => candidate.turnId === record.turnId);
         const parts = [];
 
-        parts.push(node("h2", { text: "记录" }));
+        parts.push(node("h2", { text: t("inspector.record") }));
         const kv = node("dl", { class: "kv" }, [
-          node("dt", { text: "序号" }), node("dd", { text: String(record.index) }),
-          node("dt", { text: "类型" }), node("dd", { text: KIND_LABEL[record.kind] ?? record.kind }),
-          node("dt", { text: "时间" }), node("dd", { text: fmtDateTime(record.timestamp) }),
-          node("dt", { text: "轮次" }), node("dd", { text: record.turnId ?? "—" }),
-          node("dt", { text: "记录 id" }), node("dd", { text: record.recordId }),
+          node("dt", { text: t("field.index") }), node("dd", { text: String(record.index) }),
+          node("dt", { text: t("field.type") }), node("dd", { text: kindLabel(record.kind) }),
+          node("dt", { text: t("field.time") }), node("dd", { text: fmtDateTime(record.timestamp) }),
+          node("dt", { text: t("field.turn") }), node("dd", { text: record.turnId ?? "—" }),
+          node("dt", { text: t("field.recordId") }), node("dd", { text: record.recordId }),
         ]);
         parts.push(kv);
 
         if (record.tool !== undefined) {
-          parts.push(node("h2", { text: "工具调用" }));
+          parts.push(node("h2", { text: t("inspector.toolCall") }));
           parts.push(node("dl", { class: "kv" }, [
-            node("dt", { text: "名称" }), node("dd", { text: record.tool.name ?? "—" }),
-            node("dt", { text: "状态" }), node("dd", { text: record.tool.status ?? "—" }),
-            node("dt", { text: "耗时" }), node("dd", { text: fmtDuration(record.tool.durationMs) }),
+            node("dt", { text: t("field.name") }), node("dd", { text: record.tool.name ?? "—" }),
+            node("dt", { text: t("field.status") }), node("dd", { text: record.tool.status ?? "—" }),
+            node("dt", { text: t("field.duration") }), node("dd", { text: fmtDuration(record.tool.durationMs) }),
             node("dt", { text: "callId" }), node("dd", { text: record.tool.callId ?? "—" }),
           ]));
           if (record.tool.args !== null && record.tool.args !== undefined) {
-            parts.push(node("h2", { text: "入参" }), node("pre", { text: pretty(record.tool.args) }));
+            parts.push(node("h2", { text: t("inspector.args") }), node("pre", { text: pretty(record.tool.args) }));
           }
           if (record.tool.result !== null && record.tool.result !== undefined) {
-            parts.push(node("h2", { text: "出参" }), node("pre", { text: pretty(record.tool.result) }));
+            parts.push(node("h2", { text: t("inspector.result") }), node("pre", { text: pretty(record.tool.result) }));
           }
         }
 
         // Per-message facts come from the session JSONL, not the host API.
         if (record.durationMs !== null || record.usage !== null) {
-          parts.push(node("h2", { text: "本条消息用量" }));
+          parts.push(node("h2", { text: t("inspector.messageUsage") }));
           const rows = [];
           if (record.durationMs !== null) {
-            rows.push(node("dt", { text: "响应耗时" }), node("dd", { text: fmtDuration(record.durationMs) }));
+            rows.push(node("dt", { text: t("field.response") }), node("dd", { text: fmtDuration(record.durationMs) }));
           }
           if (record.modelId) {
             rows.push(
-              node("dt", { text: "模型" }),
+              node("dt", { text: t("field.model") }),
               node("dd", { text: record.providerId ? `${record.providerId}/${record.modelId}` : record.modelId }),
             );
           }
           if (record.usage !== null) {
             const u = record.usage;
             rows.push(
-              node("dt", { text: "输入" }), node("dd", { text: `${fmtNumber(u.input)} tok` }),
-              node("dt", { text: "输出" }), node("dd", { text: `${fmtNumber(u.output)} tok` }),
-              node("dt", { text: "缓存读" }), node("dd", { text: `${fmtNumber(u.cacheRead)} tok` }),
-              node("dt", { text: "缓存写" }), node("dd", { text: `${fmtNumber(u.cacheWrite)} tok` }),
-              node("dt", { text: "推理" }), node("dd", { text: `${fmtNumber(u.reasoning)} tok` }),
+              node("dt", { text: t("usage.input") }), node("dd", { text: t("unit.tok", { n: fmtNumber(u.input) }) }),
+              node("dt", { text: t("usage.output") }), node("dd", { text: t("unit.tok", { n: fmtNumber(u.output) }) }),
+              node("dt", { text: t("usage.cacheRead") }), node("dd", { text: t("unit.tok", { n: fmtNumber(u.cacheRead) }) }),
+              node("dt", { text: t("usage.cacheWrite") }), node("dd", { text: t("unit.tok", { n: fmtNumber(u.cacheWrite) }) }),
+              node("dt", { text: t("usage.reasoning") }), node("dd", { text: t("unit.tok", { n: fmtNumber(u.reasoning) }) }),
             );
           }
           parts.push(node("dl", { class: "kv" }, rows));
         }
 
         if (typeof record.thinking === "string" && record.thinking !== "") {
-          parts.push(node("h2", { text: "思考" }), node("pre", { text: record.thinking }));
+          parts.push(node("h2", { text: t("inspector.thinking") }), node("pre", { text: record.thinking }));
         }
         if (record.error !== null && record.error !== undefined) {
-          parts.push(node("h2", { text: "错误" }), node("pre", { text: pretty(record.error) }));
+          parts.push(node("h2", { text: t("inspector.error") }), node("pre", { text: pretty(record.error) }));
         }
 
-        parts.push(node("h2", { text: "内容" }));
-        parts.push(node("pre", { text: record.content === "" ? "(空)" : record.content }));
+        parts.push(node("h2", { text: t("inspector.content") }));
+        parts.push(node("pre", { text: record.content === "" ? t("inspector.emptyContent") : record.content }));
         if (record.contentTruncated) {
           parts.push(node("div", {
             class: "note",
-            text: "宿主按 contentLimit 截断了这条内容。",
+            text: t("inspector.contentTruncated"),
           }));
         }
 
-        parts.push(node("h2", { text: "所属轮次用量" }));
+        parts.push(node("h2", { text: t("inspector.turnUsage") }));
         parts.push(
           turn === undefined
-            ? node("div", { class: "empty", text: "找不到匹配的轮次记录（usage 可能未覆盖该时间窗）。" })
+            ? node("div", { class: "empty", text: t("inspector.turnMissing") })
             : node("dl", { class: "kv" }, [
-                node("dt", { text: "耗时" }), node("dd", { text: fmtDuration(turn.durationMs) }),
-                node("dt", { text: "模型" }), node("dd", { text: turn.model ?? "—" }),
-                node("dt", { text: "输入" }), node("dd", { text: `${fmtNumber(turn.usage.input)} tok` }),
-                node("dt", { text: "输出" }), node("dd", { text: `${fmtNumber(turn.usage.output)} tok` }),
-                node("dt", { text: "缓存读" }), node("dd", { text: `${fmtNumber(turn.usage.cacheRead)} tok` }),
-                node("dt", { text: "缓存写" }), node("dd", { text: `${fmtNumber(turn.usage.cacheWrite)} tok` }),
-                node("dt", { text: "推理" }), node("dd", { text: `${fmtNumber(turn.usage.reasoning)} tok` }),
+                node("dt", { text: t("field.duration") }), node("dd", { text: fmtDuration(turn.durationMs) }),
+                node("dt", { text: t("field.model") }), node("dd", { text: turn.model ?? "—" }),
+                node("dt", { text: t("usage.input") }), node("dd", { text: t("unit.tok", { n: fmtNumber(turn.usage.input) }) }),
+                node("dt", { text: t("usage.output") }), node("dd", { text: t("unit.tok", { n: fmtNumber(turn.usage.output) }) }),
+                node("dt", { text: t("usage.cacheRead") }), node("dd", { text: t("unit.tok", { n: fmtNumber(turn.usage.cacheRead) }) }),
+                node("dt", { text: t("usage.cacheWrite") }), node("dd", { text: t("unit.tok", { n: fmtNumber(turn.usage.cacheWrite) }) }),
+                node("dt", { text: t("usage.reasoning") }), node("dd", { text: t("unit.tok", { n: fmtNumber(turn.usage.reasoning) }) }),
               ]),
         );
 
@@ -779,19 +865,19 @@
             if (prompt.timestamp <= record.timestamp) active = prompt;
           }
           if (active === undefined) active = prompts[0];
-          parts.push(node("h2", { text: "Prompt 解剖" }));
+          parts.push(node("h2", { text: t("inspector.prompt") }));
           parts.push(node("dl", { class: "kv" }, [
-            node("dt", { text: "快照" }),
+            node("dt", { text: t("field.snapshot") }),
             node("dd", { text: `${fmtNumber(prompts.indexOf(active) + 1)} / ${fmtNumber(prompts.length)}` }),
-            node("dt", { text: "长度" }),
-            node("dd", { text: `${fmtNumber(active.length)} 字符` }),
-            node("dt", { text: "时间" }),
+            node("dt", { text: t("field.length") }),
+            node("dd", { text: t("field.chars", { n: fmtNumber(active.length) }) }),
+            node("dt", { text: t("field.time") }),
             node("dd", { text: fmtDateTime(active.timestamp) }),
           ]));
           if (Array.isArray(active.sections) && active.sections.length > 0) {
             for (const section of active.sections) {
               const details = node("details", {}, [
-                node("summary", { text: `${section.label} · ${fmtNumber(section.length)} 字符` }),
+                node("summary", { text: t("inspector.section", { label: section.label, n: fmtNumber(section.length) }) }),
                 node("pre", { text: section.content }),
               ]);
               parts.push(details);
@@ -866,7 +952,7 @@
       function withTimeout(promise, ms, label) {
         return Promise.race([
           Promise.resolve(promise),
-          new Promise((_, reject) => setTimeout(() => reject(new Error(label + " timed out")), ms)),
+          new Promise((_, reject) => setTimeout(() => reject(new Error(t("diag.timeout", { label }))), ms)),
         ]);
       }
 
@@ -877,6 +963,11 @@
         openSession(id);
       }
 
+      // Localize the static chrome before the first projection and render the
+      // empty inspector, so no untranslated placeholder survives at boot.
+      applyStaticTexts();
+      renderInspector();
+
       void (async () => {
         if (initialLocation !== undefined && initialLocation !== "") {
           selectSession(initialLocation);
@@ -885,9 +976,7 @@
         // Clicking the work-panel tab carries no subject; ask which conversation
         // the user is looking at. This view never lists other conversations.
         if (await resolveCurrentSession()) return;
-        mainStatus.hidden = false;
-        mainStatus.className = "empty";
-        mainStatus.textContent = "没有正在查看的会话。打开一个对话后这里会显示它的轨迹。";
+        setStatus("status.noSession");
       })();
 
       // Live retarget: the shell pushed a new subject to this already-loaded view.

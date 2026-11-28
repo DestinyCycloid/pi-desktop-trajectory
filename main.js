@@ -29,10 +29,36 @@ const DEFAULT_MAX_MESSAGES = 5000;
 const DEFAULT_PAGE_SIZE = 250;
 const MAX_USAGE_TURNS = 500;
 
+// The host localizes manifest strings (name / description / safetyNotes, view
+// titles) but a command title is a required plain string, so the locale has to
+// be applied at registration time. `app.getLocale` is on the plugin surface.
+async function pluginLocale() {
+  try {
+    const value = await pi.app?.getLocale?.();
+    if (typeof value === "string" && value !== "") return value;
+  } catch {
+    // fall through
+  }
+  try {
+    const appearance = await pi.app?.getAppearance?.();
+    if (typeof appearance?.locale === "string" && appearance.locale !== "") return appearance.locale;
+  } catch {
+    // fall through
+  }
+  return "en";
+}
+
+function isZh(locale) {
+  return String(locale).toLowerCase().startsWith("zh");
+}
+
 async function onLoad() {
+  const locale = await pluginLocale();
   await pi.commands.register({
     id: "trajectory.openView",
-    title: "Trajectory: 在右侧面板打开会话轨迹",
+    title: isZh(locale)
+      ? "Trajectory: 在右侧面板打开会话轨迹"
+      : "Trajectory: Open session trajectory",
     keywords: ["trajectory", "session", "timeline", "轨迹"],
     run: async () => {
       const active = await safeActiveSession();
@@ -194,10 +220,10 @@ async function loadSnapshot(payload) {
     const usage = await pi.usage.listTurns({ sessionId, limit: MAX_USAGE_TURNS });
     turns = usage.turns;
     if (typeof usage.nextCursor === "string") {
-      notes.push(`usage stopped at ${turns.length} turns; counters cover the newest pages only`);
+      notes.push({ code: "usageTruncated", params: { turns: turns.length } });
     }
   } catch (error) {
-    notes.push(`usage unavailable: ${messageOf(error)}`);
+    notes.push({ code: "usageUnavailable", params: { message: messageOf(error) } });
   }
 
   // Per-message duration, per-message usage, per-tool duration, compaction rows
@@ -207,14 +233,14 @@ async function loadSnapshot(payload) {
   try {
     details = readSessionDetails(sessionId);
   } catch (error) {
-    notes.push(`session file unreadable: ${messageOf(error)}`);
+    notes.push({ code: "fileUnreadable", params: { message: messageOf(error) } });
     details = undefined;
   }
   if (truncated) {
-    notes.push(`会话超过设置的上限（${maxMessages} 条），只投影了最早的 ${messages.length} 条。`);
+    notes.push({ code: "truncated", params: { max: maxMessages, kept: messages.length } });
   }
   if (details !== undefined && details.available !== true) {
-    notes.push("会话文件不可读：逐条耗时与 prompt 解剖不可用，仅显示逐轮统计。");
+    notes.push({ code: "detailUnavailable" });
   }
 
   return project(meta, messages, turns, {

@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "id": "local.pi-trajectory",
   "name": "Trajectory 会话轨迹",
-  "version": "0.1.0",
-  "description": "把 PI-Desktop 会话投影成时序账本：会话选择器、逐轮时间线、虚拟化记录表与检查器。只读、本地、仅回放。",
+  "version": "0.2.0",
+  "description": "把 PI-Desktop 当前会话投影成时序账本：分页记录表、工具并发时间线与检查器。只读、本地、仅回放。",
   "i18n": {
     "en": {
       "name": "Trajectory",
-      "description": "Projects PI-Desktop sessions into a timing-aware ledger: session picker, per-turn timeline, record table with an inspector. Read-only, local, replay-only.",
+      "description": "Projects the PI-Desktop session you are viewing into a timing-aware ledger: a paged record table, a tool-concurrency timeline and an inspector. Read-only, local, replay-only.",
       "safetyNotes": "Read-only. session.read.all reads session titles and history; usage.read reads per-turn counters; fs.read reads the session JSONL under the app data directory to recover per-message timing, tool durations, compaction rows and prompt snapshots that the session API does not project. Nothing is written, no agent is controlled, and there is no network access."
     },
     "zh-CN": {
       "name": "Trajectory 会话轨迹",
-      "description": "把 PI-Desktop 会话投影成时序账本：会话选择器、逐轮时间线、虚拟化记录表与检查器。只读、本地、仅回放。",
+      "description": "把 PI-Desktop 当前会话投影成时序账本：分页记录表、工具并发时间线与检查器。只读、本地、仅回放。",
       "safetyNotes": "只读。session.read.all 读取会话标题与历史，usage.read 读取逐轮计数，fs.read 读取应用数据目录下的会话 JSONL，以还原会话 API 不提供的逐条耗时、工具耗时、压缩记录与 prompt 快照。不写入任何文件、不控制运行中的 agent、无网络访问。"
     }
   },
@@ -49,15 +49,15 @@
     "settings": [
       {
         "key": "pageSize",
-        "title": "每页记录数",
-        "description": "轨迹每页显示多少条记录（50–500）。分页后时间线只覆盖当前页的时间范围，块更容易点中。",
+        "title": "每页记录数 / Page size",
+        "description": "轨迹每页显示多少条记录（50–500）；分页后时间线只覆盖当前页的时间范围 / Records per page (50–500); the timeline covers only the current page.",
         "type": "number",
         "default": 250
       },
       {
         "key": "maxMessages",
-        "title": "最多读取消息数",
-        "description": "整个会话最多读取多少条消息（100–10000），超出会截断并在顶部提示。",
+        "title": "最多读取消息数 / Max messages",
+        "description": "整个会话最多读取多少条消息（100–10000）；超出会截断并在顶部提示 / Max messages read per session (100–10000); exceeding it truncates and shows a note at the top.",
         "type": "number",
         "default": 5000
       }

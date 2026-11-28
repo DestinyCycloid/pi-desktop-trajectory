@@ -2,13 +2,15 @@
 
 把 PI-Desktop 会话投影成时序账本的 piplug，移植自 [ktappdev/pi-Trajectory](https://github.com/ktappdev/pi-Trajectory)（pi CLI 的 `/trajectory` 扩展 + 独立 HTTP 检查器）。
 
+
+> **English** — Projects the PI-Desktop conversation you are viewing into a timing-aware ledger: a paged record table, a tool-concurrency timeline and an inspector. Read-only, local, replay-only. The panel, tab title, command and plugin metadata follow the app language; see **语言 / Languages** below.
 ## 与上游的差别
 
 | | 上游（pi CLI 包） | 本插件（piplug） |
 | --- | --- | --- |
 | 服务端 | 独立 HTTP 服务，`127.0.0.1:8787`（Vite + API） | 无服务，投影在插件进程内完成 |
 | 数据来源 | 直接解析 `~/.pi/agent/sessions/*.jsonl` | 宿主会话 API + 会话 JSONL 双读 |
-| 打开方式 | `/trajectory` 斜杠命令开浏览器 | 右侧工作面板页签 / 侧边栏页签 / 两个命令 |
+| 打开方式 | `/trajectory` 斜杠命令开浏览器 | 右侧工作面板页签 / 侧边栏页签 / `trajectory.openView` 命令 |
 | UI | 浏览器全宽页面（React + Vite） | 同一份 HTML，停靠与侧边栏页签共用（原生 DOM，无构建步骤） |
 
 ## 数据来源
@@ -22,16 +24,15 @@
 
 ## 功能
 
-- **会话选择器**：可搜索的会话列表，带消息数与更新时间
 - **只显示当前会话**：这个视图永远只投影一个对话——你正在看的那个。没有会话选择器，看不到其他对话，标题只出现一次，副行是消息数与来源。
 - **自动开启轨迹（常开）**：打开任意对话时自动在右侧面板展示该对话的轨迹；在侧边栏切换对话时自动跟随。没有开关，也不需要手动点。
 - **显式指定会话**：`Trajectory: 在右侧面板打开会话轨迹` 命令用 `pi.ui.revealView({location})` 指定当前会话（`?piViewOpen=` 与 `view:open`，payload 形如 `{ path }`）。
-- **会话选择器**：想翻别的对话时，左侧列表始终可用（100 个会话也不用手动找——切换对话会自动跟随）。
 - **工具分组**：连续的同名工具调用（中间没有其他工具）合并为一个块，标注 `Read ×60`，点击展开可逐条查看每次调用的耗时与起止时间，每条都能跳到账本里的对应记录。
 - **并发可视化**：工具轨道按每次调用的真实 [发起, 发起+耗时] 绘制，同时进行的调用分占不同行。并发读取 N 个文件会显示为 N 条并行轨道、在同一刻结束，而不是突然多出几行。
 - **三泳道时间线**：输入 / 模型 / 工具投影到同一条序列，点方块跳到对应记录
 - **虚拟化账本**：只渲染视口内若干行，支持关键词过滤；工具行直接显示耗时（如 `Bash · success · 1.5s`）
-- **检查器**：记录详情、工具入参/出参/耗时、本条消息用量（含- **压缩记录**：`compaction` 行按时间顺序插入账本
+- **检查器**：记录详情、工具入参/出参/耗时、本条消息用量（输入/输出/缓存读/缓存写/推理）、所属轮次用量、思考、错误、内容，以及 Prompt 解剖（快照、长度、各分段）
+- **压缩记录**：`compaction` 行按时间顺序插入账本
 
 ## 已知边界
 
@@ -77,18 +78,35 @@ pi *只在*一条消息或一次工具调用**完成时**才向 JSONL 追加一�
 
 只读：不写入任何文件、不控制运行中的 agent、无网络访问。
 
+## 语言 / Languages
+
+界面跟随应用语言，只做两种：**简体中文（`zh-*`）** 与 **English（其余全部）**。
+
+| 部分 | 由谁本地化 |
+| --- | --- |
+| 面板内全部文案 | 插件自己：[`views/messages.js`](views/messages.js) 两张词条表 + `t()`；locale 取自 `app.getAppearance().locale`，并监听 `appearance:changed` 即时重渲染（页码、过滤词、展开的工具分组全部保留） |
+| 页签标题 | 宿主：`contributes.views[].title` 写成 `{ "en": …, "zh-CN": … }` |
+| 插件名 / 描述 / 安全说明 | 宿主：`manifest.i18n[locale]` |
+| 命令标题 | 插件进程：`onLoad` 里按 `pi.app.getLocale()` 选字符串（宿主要求 `command.title` 必须是纯字符串） |
+| **设置项标题 / 说明** | **无法真正本地化**：宿主校验器强制 `setting.title` 为纯字符串（写对象会被 `PluginCheck` 拒收），因此写成双语单串 `每页记录数 / Page size` |
+
+加词条：在 `views/messages.js` 两张表里各加同名 key（英文有复数时加 `_one` / `_other`），代码里用 `t("your.key", { n })` 或 `tn("your.key", n)`。两张表的 key 集合必须一致；缺 key 会回退到 zh-CN，而不是把 key 显示出来。
+
+**不翻译的东西**：会话标题、消息正文、工具名、模型名、入参/出参——那是用户数据，翻译了反而无法与账本原文对照。
+
 ## 设置
 
-| 键 | 含义 | 默认 |
-| --- | --- | --- |
-| `pageSize` | 每页显示多少条记录（50–500）；分页后时间线只覆盖当前页的时间范围 | 250 |
-| `maxMessages` | 整个会话最多读取多少条消息（100–10000）；超出会截断并在顶部提示 | 5000 |
+| 键 | 设置页显示（双语单串） | 含义 | 默认 |
+| --- | --- | --- | --- |
+| `pageSize` | `每页记录数 / Page size` | 每页显示多少条记录（50–500）；分页后时间线只覆盖当前页的时间范围 | 250 |
+| `maxMessages` | `最多读取消息数 / Max messages` | 整个会话最多读取多少条消息（100–10000）；超出会截断并在顶部提示 | 5000 |
 
 ## 开发
 
 ```powershell
 node --check main.js
 node --check lib/jsonl.js
+node --check views/messages.js
 node --check views/trajectory.js
 ```
 
